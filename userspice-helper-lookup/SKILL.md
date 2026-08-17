@@ -1,36 +1,32 @@
 ---
 name: userspice-helper-lookup
-description: "Quick reference for UserSpice framework helpers — given a name (`safeReturn`), a class method (`Token::check`), or a task description (\"escape html for js\"), returns the canonical signature with file:line, a one-line use-this-when, and a worked example. Reads signatures live from the install so it stays accurate as the framework evolves. Trigger: /userspice-helper-lookup"
+description: "Look up UserSpice framework helpers and class methods from the installed source. Use for a helper name, a class method, or a task such as CSRF fields, escaping, redirects, rate limiting, validation, or request handling. Return the live signature, source location, intended use, example, and relevant warnings."
 ---
 
-# /userspice-helper-lookup
+# UserSpice helper lookup
 
 "What's the right UserSpice helper for X?" Answers come from the actual installed codebase — not from MEMORY, not from KB pages that may have drifted. This skill exists because line numbers and signatures move between releases, and recommending a stale signature is worse than recommending none at all.
 
 ## Usage
 
-```
-/userspice-helper-lookup                          # interactive — show topic categories, ask what you need
-/userspice-helper-lookup <name>                   # direct lookup by helper name (e.g. safeReturn)
-/userspice-helper-lookup Class::method            # class method (e.g. Token::check)
-/userspice-helper-lookup "<task description>"     # semantic match (e.g. "escape html for js")
+```text
+<invoke>                          # interactive topic selection
+<invoke> safeReturn               # helper name
+<invoke> Token::check             # class method
+<invoke> "escape html for js"     # task description
 ```
 
-Examples that work:
-- `/userspice-helper-lookup safeReturn`
-- `/userspice-helper-lookup Redirect::sanitized`
-- `/userspice-helper-lookup "csrf field for a form"`
-- `/userspice-helper-lookup "rate limit a login"`
+Use `/userspice-helper-lookup` in Claude Code and `$userspice-helper-lookup` in Codex. Do not depend on explicit invocation; extract the lookup query from the invoking request.
 
 ## Platform notes
 
-Same as `/userspice-audit`. Linux/macOS work as-is. Windows via Git Bash or WSL — use forward-slash paths.
+Use a Bash-compatible shell on Linux or macOS. On Windows, use Git Bash or WSL with forward-slash paths. Do not read or modify host-agent permission configuration.
 
 ## What this skill is for
 
-UserSpice ships helpers and classes that handle CSRF, escaping, SQL safety, redirects, rate limiting, and outbound HTTP. `/userspice-audit` catches code that *bypasses* them. This skill is the inverse: when you know what you want to do but don't remember which helper does it, look here. It greps the live codebase, so the signature returned is always current — even when MEMORY notes or KB docs are stale.
+UserSpice ships helpers and classes that handle CSRF, escaping, SQL safety, redirects, rate limiting, and outbound HTTP. This skill resolves the correct helper from the live codebase, so the signature remains current even when model memory or documentation has drifted.
 
-It's also designed to be called *by* other UserSpice skills. The page-scaffold and fix skills should grep their helper signatures the same way this one does — never recommend a signature you haven't grepped.
+Other UserSpice skills may inline the same live-source lookup pattern, but must remain independently installable. Never require this skill as a runtime dependency merely to inspect a helper signature.
 
 ## Canonical patterns reference
 
@@ -47,9 +43,9 @@ If set, the most relevant files for this skill are:
 - `secure_page_pattern.md.php` — shows helpers in their natural context (form handler, AJAX endpoint)
 - `00_start_here.md.php` — gotchas that affect helper behavior (`Input::exists()` takes a type, not a field; `Input::get()` returns `""` on miss; etc.)
 
-The `.md.php` extension is a security wrapper; the files are plain markdown — just `Read` them. Read the whole file — don't anchor on specific headings, since the structure evolves across plugin versions.
+The `.md.php` extension is a security wrapper; the files contain markdown. Read a selected file completely rather than anchoring on headings, since the structure evolves across plugin versions.
 
-If `PROMPTS_DIR` is empty, the plugin isn't installed. Fall back to https://userspice.com/userspice-best-practices/.
+If `PROMPTS_DIR` is empty, continue with the live source and bundled Topic Map. Consult https://userspice.com/userspice-best-practices/ only when network access is available and more context is needed.
 
 The live grep against `users/` is still the source of truth for **signatures**. The plugin only supplements with usage context.
 
@@ -84,8 +80,18 @@ USER_SPICE_VER=""
 [ -f "$VER_FILE" ] && USER_SPICE_VER=$(grep -oE "[0-9]+\.[0-9]+\.[0-9]+" "$VER_FILE" 2>/dev/null | head -1)
 
 ver_lt() {
-    [ "$1" = "$2" ] && return 1
-    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
+    awk -v lhs="$1" -v rhs="$2" 'BEGIN {
+        left_n = split(lhs, left, ".")
+        right_n = split(rhs, right, ".")
+        max_n = left_n > right_n ? left_n : right_n
+        for (i = 1; i <= max_n; i++) {
+            left_v = i <= left_n ? left[i] + 0 : 0
+            right_v = i <= right_n ? right[i] + 0 : 0
+            if (left_v < right_v) exit 0
+            if (left_v > right_v) exit 1
+        }
+        exit 1
+    }'
 }
 
 if [ -z "$USER_SPICE_VER" ]; then
@@ -103,16 +109,16 @@ fi
 
 ### Step 1 — Classify the query
 
-Read what the user typed after `/userspice-helper-lookup` in their original message — call this the QUERY. Classify it into one of four modes:
+Extract `QUERY` from the invoking request. Exclude only the explicit invocation token when one is present. Classify the remaining request into one of four modes:
 
 | Pattern | Mode |
 |---------|------|
-| Empty (no text after the slash command) | `interactive` |
+| Empty (no query supplied) | `interactive` |
 | Matches `^[A-Z][A-Za-z0-9_]*::[a-zA-Z_][a-zA-Z0-9_]*$` (e.g. `Token::check`, `Redirect::sanitized`) | `class-method` |
 | Single identifier matching `^[a-z_][a-zA-Z0-9_]*$` (e.g. `safeReturn`, `tokenHere`) | `name` |
 | Multi-word, contains spaces or punctuation (e.g. `"escape html for js"`) | `topic` |
 
-This classification is your job, not a bash script's — slash-command args don't show up as `$1` in the skill's shell environment.
+Classify the natural-language request directly; do not assume skill inputs appear as shell positional parameters.
 
 ### Step 2 — Look it up
 
@@ -129,10 +135,10 @@ Wait. Recurse into Step 1 with the answer.
 Grep the helpers folder for a function declaration:
 
 ```bash
-grep -nE "function ${ARG}\b" "$INSTALL_ROOT/users/helpers/"*.php
+grep -nE "function[[:space:]]+&?[[:space:]]*${ARG}[[:space:]]*\\(" "$INSTALL_ROOT/users/helpers/"*.php
 ```
 
-If exactly one hit, `Read` 5 lines around it for the full signature. Format the result (Step 3).
+If exactly one hit, inspect at least five surrounding lines for the full signature. Format the result in Step 3.
 
 If multiple hits (rare — same name in different files), return all and let the user disambiguate.
 
@@ -151,13 +157,13 @@ if [ ! -f "$CLASS_FILE" ]; then
     exit  # or fall through to topic
 fi
 
-grep -nE "function ${METHOD}\b" "$CLASS_FILE"
+grep -nE "function[[:space:]]+&?[[:space:]]*${METHOD}[[:space:]]*\\(" "$CLASS_FILE"
 ```
 
-Read 5 lines around the hit. If method not found, list all methods in the class:
+Inspect at least five surrounding lines around the hit. If the method is not found, list all methods in the class:
 
 ```bash
-grep -nE 'function [a-zA-Z_]+\b' "$CLASS_FILE"
+grep -nE 'function[[:space:]]+&?[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\(' "$CLASS_FILE"
 ```
 
 #### MODE=topic
@@ -167,7 +173,7 @@ Match the query (lowercased) against the **Topic Map**. Use loose word matching 
 Return up to 3 best-fit matches. If none of the topic-map entries are a clear match, fall through to a literal grep across helpers and classes:
 
 ```bash
-grep -rnE "function .*${KEYWORD}" \
+grep -rniF -- "$KEYWORD" \
     "$INSTALL_ROOT/users/helpers/" \
     "$INSTALL_ROOT/users/classes/" 2>/dev/null | head -20
 ```
@@ -284,20 +290,20 @@ These exist but have no callers and aren't loaded. If a user looks them up, say 
 
 ---
 
-## For skill authors (sub-tool usage)
+## For other UserSpice skills
 
-Other UserSpice skills (`userspice-page-scaffold`, `userspice-fix`, etc.) should call this skill — or inline its grep recipe — before recommending a helper signature. The contract is: **the codebase wins over MEMORY, KB pages, and skill docs**. Skills that bake in signatures will drift.
+Other UserSpice skills should inline this lookup recipe before recommending a helper signature. Keep each skill independently installable; do not introduce a runtime dependency on this skill. The installed codebase wins over model memory, web pages, and skill documentation.
 
 The minimum-viable inline recipe:
 
 ```bash
 # Helper function: grep helpers/ for `function NAME`, then read context
-grep -nE "function ${NAME}\b" "$INSTALL_ROOT/users/helpers/"*.php
+grep -nE "function[[:space:]]+&?[[:space:]]*${NAME}[[:space:]]*\\(" "$INSTALL_ROOT/users/helpers/"*.php
 
 # Class method: grep classes/<Class>.php for `function METHOD`
-grep -nE "function ${METHOD}\b" "$INSTALL_ROOT/users/classes/${CLASS}.php"
+grep -nE "function[[:space:]]+&?[[:space:]]*${METHOD}[[:space:]]*\\(" "$INSTALL_ROOT/users/classes/${CLASS}.php"
 ```
 
-Then `Read` 5 lines around the match to capture parameter defaults and return types.
+Then inspect at least five lines around the match to capture parameter defaults and return types.
 
-If a recommended signature in your skill's docs (or in MEMORY) contradicts the live grep, **trust the grep** and note the drift in your skill's output — that's how we keep the ecosystem honest.
+If documented guidance contradicts the live declaration, trust the declaration and note the drift in the output.
